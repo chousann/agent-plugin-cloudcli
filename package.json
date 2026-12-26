@@ -1,0 +1,25 @@
+{
+  "name": "agent-plugin-cloudcli",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "CloudCLI 完整复刻 web 前端插件（agent 系统外装包）——fork 前端（AGPL-3.0）+ 从零实现的 REST/WS 契约后端；聊天流复用 webhook 适配器",
+  "scripts": {
+    "build": "cd frontend && npm install && npm run build && rm -rf ../public && mkdir -p ../public && cp -r dist/* ../public/ && cp LICENSE NOTICE ../public/",
+    "test": "node --test index.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.0.0"
+  },
+  "files": [
+    "index.js",
+    "server.js",
+    "contract/",
+    "ws.js",
+    "chat-client.js",
+    "translate.js",
+    "sessions.js",
+    "public/",
+    "README.md"
+  ]
+}
