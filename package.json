@@ -9,6 +9,7 @@
     "test": "node --test index.test.js"
   },
   "dependencies": {
+    "node-pty": "^1.1.0",
     "ws": "^8.0.0"
   },
   "files": [
