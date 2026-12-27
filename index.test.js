@@ -272,6 +272,7 @@ test('translate：thinking 同 id 全量累积；tool_use/result 配对；final�
     assert.equal(a[0].id, b[0].id, '同 id 更新单行');
     assert.equal(a[0].text, '先想');
     assert.equal(b[0].text, '先想再想', '全量累积');
+    assert.equal(b[0].content, '先想再想', 'content 双承载（渲染端读 content）');
 
     const call = t.translate({ type: 'reasoning', event: { kind: 'tool_call', toolName: 'Shell', toolArgs: { cmd: 'ls' } } });
     assert.equal(call[0].kind, 'tool_use');

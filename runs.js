@@ -77,6 +77,9 @@ export function createRunManager({ chat, onFrame, onSessionState, historyLengthO
         // 基址 = 发送时会话历史长度：assistant 终态行的 id 与历史投影
         // （memory.json → `${sid}-${i}`）同源，稳定锚点供编辑/引用
         const base = historyLengthOf ? (await historyLengthOf(sid)) ?? 0 : 0;
+        // 起手 status 帧：前端仅在收到 status 时（重）断言「处理中」——乐观置位
+        // 之外的唯一维持信号；队列衔接的第二回合尤其依赖它（否则指示器不回来）
+        emit(sid, { id: `status-${Date.now()}`, kind: 'status', text: '运行中', canInterrupt: true, timestamp: new Date().toISOString() });
 
         const translator = createTranslator({ sessionId: sid, anchor: base });
 
