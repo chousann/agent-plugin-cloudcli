@@ -65,13 +65,18 @@ test('浏览器 e2e：注册 → 会话 → 流式回合（指示器/思考/工�
             res.flushHeaders?.();
             sse(res, chunk({ role: 'assistant', content: '' }));
             if (script === 'turn1') {
+                // 建模调用时延（真实 LLM 首 chunk 数秒后到；也使 -2s 回拨不越过 user 行）
+                await new Promise((r) => setTimeout(r, 2500));
                 sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'thinking', content: '思考A' }) }));
                 sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'thinking', content: '+B' }) }));
                 sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'tool_call', toolName: 'Shell', toolArgs: { cmd: 'ls' } }) }));
                 sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'tool_result', toolName: 'Shell', result: 'ok' }) }));
-                // 尾段思考（工具后、final 前）——刷新后时间戳归并的排序回归位
-                sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'thinking', content: '尾段思考' }) }));
                 await gateClosed;                       // 闸：中途断言窗口
+                // 尾段思考与 final 同瞬上 wire——建模引擎 model-call post 语义
+                // （reasoning 在调用完成后才发，段首 ≈ 正文行落盘时刻）；
+                // 2.5s 建模调用 2 的工具执行 + LLM 时延
+                await new Promise((r) => setTimeout(r, 2500));
+                sse(res, chunk({ reasoning_content: JSON.stringify({ kind: 'thinking', content: '尾段思考' }) }));
                 sse(res, chunk({ content: '最终答案' }, 'stop', 'glm-5.3'));
             } else {
                 sse(res, chunk({ content: '第二轮答复' }, 'stop', 'glm-5.3'));
@@ -124,6 +129,7 @@ test('浏览器 e2e：注册 → 会话 → 流式回合（指示器/思考/工�
         await composer.waitFor(VIS);
 
         // ---- 3. gated 回合：发送后中途断言 ----
+        const turnStart = new Date();
         await composer.fill('你好');
         await composer.press('Enter');
 
@@ -156,20 +162,40 @@ test('浏览器 e2e：注册 → 会话 → 流式回合（指示器/思考/工�
         await page.getByText('第二轮答复').first().waitFor(VIS);
         await page.waitForFunction(() => !document.querySelector('.chat-activity-tab'), null, { timeout: 10_000 });
 
-        // ---- 6. 刷新 → 历史重载（重放缓冲路径）----
+        // ---- 6. 种入引擎格式 memory（截断到秒的本地时间串）→ 刷新 → 顺序断言 ----
+        // 建模真实结构：历史行在场 + 引擎行时间秒级截断 + thinking 同瞬到达
+        // ——正是「思考总在正文/工具卡后面」的翻序形态
+        const liveSid = page.url().match(/session\/([^/?#]+)/)?.[1];
+        const fmt = (d) => {
+            const p = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+        };
+        await mkdir(join(root, 'sessions', 'master', liveSid), { recursive: true });
+        // 引擎行时刻模型：user=回合起点；中间轮/工具行=调用1完成（脚本 2.5s 时延后）
+        // ；正文=调用2完成；第二轮同构
+        const call1Done = fmt(new Date(turnStart.getTime() + 3000));
+        const now2 = fmt(new Date());
+        await writeFile(join(root, 'sessions', 'master', liveSid, 'memory.json'), JSON.stringify([
+            { role: 'user', content: '你好', time: fmt(turnStart) },
+            { role: 'assistant', content: '(中间轮)', time: call1Done },
+            { role: 'tool', content: '[Tool Shell returned: "ok"]', time: call1Done },
+            { role: 'assistant', content: '最终答案', time: now2 },
+            { role: 'user', content: '再来一轮', time: now2 },
+            { role: 'assistant', content: '第二轮答复', time: now2 },
+        ], null, 2));
         await page.reload();
         await page.getByText('最终答案').first().waitFor(VIS);
         await page.getByText('第二轮答复').first().waitFor(VIS);
-        // 思考整段单行存活（重放不产生重复行）
-        await page.getByText(/Thought for/).first().waitFor(VIS);
-        assert.equal(await page.locator('.chat-messages-pane').getByText(/Thought for/).count(), 2, '重放后 thinking 两段各一行（思考A+B + 尾段思考）');
-        // 排序回归：思考在正文**上方**——尾段思考帧时间戳取段首（早于正文行）
         await page.getByText('尾段思考').first().waitFor(VIS);
+        assert.equal(await page.locator('.chat-messages-pane').getByText(/Thought for/).count(), 2, '重放后 thinking 两段各一行');
+        // 顺序回归：你好 → 思考1 → Shell → 尾段思考 → 正文（服务端行在场的时间戳归并）
         const paneText = await page.locator('.chat-messages-pane').innerText();
-        assert.ok(
-            paneText.indexOf('尾段思考') < paneText.indexOf('最终答案'),
-            `思考应在正文上方（实际顺序：${paneText.split('\n').filter(Boolean).slice(0, 12).join(' | ')}）`,
-        );
+        const order = ['你好', '思考A+B', 'Shell', '尾段思考', '最终答案']
+            .map((s) => [s, paneText.indexOf(s)]);
+        for (let i = 1; i < order.length; i++) {
+            assert.ok(order[i - 1][1] >= 0 && order[i][1] > order[i - 1][1],
+                `顺序应为 你好→思考1→Shell→尾段思考→正文（实际：${paneText.split('\n').filter(Boolean).slice(0, 14).join(' | ')}）`);
+        }
 
         // ---- 6b. 种子历史会话：memory.json 投影（真引擎持久化路径）----
         await mkdir(join(root, 'sessions', 'master', 'seedhist'), { recursive: true });

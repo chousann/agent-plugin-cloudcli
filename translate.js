@@ -34,7 +34,7 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
     });
 
     let thinkingText = '';
-    let thinkingStart = null;   // 段首时刻——thinking 帧的时间戳锚点
+    let thinkingStartMs = null;   // 段首时刻（ms）——thinking 帧时间戳锚点
     let thinkSeq = 0;
     let toolSeq = 0;
     const openCalls = [];   // { name, toolId, matched }
@@ -42,19 +42,21 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
     let pendingUsage = null;
 
     /** 段界：冲出缓冲中的 thinking 整段（空段不发）。
-     *  时间戳取段首而非冲出时刻：刷新后 computeMerged 按时间戳把历史行与
-     *  重放行插入排序（平局服务端行优先）——冲出时刻 ≥ 正文行时间会把
-     *  思考排到正文下方（2026-12-27「思考在正文下方」事故）。 */
+     *  时间戳 = 段首 − 2s：引擎 thinking 走 model-call post 钩子——reasoning
+     *  在该次 LLM 调用完成后才上 wire，段首 ≈ 调用完成时刻 ≈ 引擎落盘同轮
+     *  行的时刻，而引擎行时间截断到秒 → 墙钟上段首恒 ≥ 同轮服务端行（正文/
+     *  工具卡），归并排序会把思考排到其后（2026-12-27「思考总在后面」事故）。
+     *  回拨 2s 使 thinking 恒排同轮服务端行之前；回合时长 ≫ 2s，不会越过上一轮。 */
     function drainThinking() {
         const text = thinkingText;
-        const startedAt = thinkingStart;
+        const startedAt = thinkingStartMs;
         thinkingText = '';
-        thinkingStart = null;
+        thinkingStartMs = null;
         if (!text.trim()) return [];
         return [base({
             id: `${sessionId}-${anchor}-think${thinkSeq++}`,
             kind: 'thinking',
-            timestamp: startedAt ?? now(),
+            timestamp: startedAt != null ? new Date(startedAt - 2000).toISOString() : now(),
             // content 承载（渲染端 normalizedToChatMessages 读 msg.content）
             content: text,
         })];
@@ -79,7 +81,7 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
                 if (e.kind === 'thinking') {
                     // 段内缓冲——段界一次性发整段（见头部契约注）
                     thinkingText += e.content ?? '';
-                    thinkingStart ??= now();
+                    thinkingStartMs ??= Date.now();
                     return [];
                 }
                 if (e.kind === 'tool_call') {
