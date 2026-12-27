@@ -162,12 +162,17 @@ export function createProviders({ store, defaultProjectId, defaultProjectName })
             if (rows == null && !(await store.get(params.sid))) return fail(404, 'session not found');
             const messages = toNormalized(params.sid, rows);
             const total = messages.length;
+            // 尾锚分页（上游契约）：offset 从末尾数——offset:0+limit:N 返回最新
+            // N 条，hasMore = 还有更旧；后续 offset 累加取更早窗口。头锚会让
+            // 首屏载入最旧一页（2026-12-27 大历史 e2e 实证）
             const limit = query.has('limit') ? Math.max(Number(query.get('limit')) || 0, 0) : null;
             const offset = Math.max(Number(query.get('offset')) || 0, 0);
-            const page = limit == null ? messages.slice(offset) : messages.slice(offset, offset + limit);
+            const end = Math.max(0, total - offset);
+            const start = limit == null ? 0 : Math.max(0, end - limit);
+            const page = messages.slice(start, end);
             return ok({
                 messages: page, total,
-                hasMore: limit == null ? false : offset + limit < total,
+                hasMore: limit == null ? false : start > 0,
                 offset, limit,
                 tokenUsage: undefined, sideQuestions: [],
             });

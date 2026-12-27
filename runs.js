@@ -85,6 +85,7 @@ export function createRunManager({ chat, onFrame, onSessionState, historyLengthO
 
         run.abort = new AbortController();
         let failure = null;
+        let aborted = false;
         let ask = null;
         try {
             await chat({
@@ -99,10 +100,11 @@ export function createRunManager({ chat, onFrame, onSessionState, historyLengthO
             for (const frame of translator.flush()) emit(sid, frame);
         } catch (e) {
             if (e.name === 'AbortError') {
-                emit(sid, { id: `abort-${Date.now()}`, kind: 'error', error: '已中断' });
+                aborted = true;
+                emit(sid, { id: `abort-${Date.now()}`, kind: 'error', error: '已中断', content: '已中断' });
             } else {
                 failure = e;
-                emit(sid, { id: `err-${Date.now()}`, kind: 'error', error: e.message });
+                emit(sid, { id: `err-${Date.now()}`, kind: 'error', error: e.message, content: e.message });
             }
         }
 
@@ -114,15 +116,20 @@ export function createRunManager({ chat, onFrame, onSessionState, historyLengthO
         run.running = false;
         run.abort = null;
         onSessionState?.(sid, state(sid));
-        emit(sid, {
-            id: `complete-${Date.now()}`,
-            kind: 'complete',
-            actualSessionId: sid,
-            exitCode: failure ? 1 : 0,
-            success: !failure,
-            aborted: false,
-            timestamp: new Date().toISOString(),
-        });
+        // ask 挂起期间不发 complete——前端 complete 处理会清空 permission 面板
+        // （上游约定：ask 回合在作答前保持「未终结」，作答的 tool 回报回合才
+        // 以自己的 complete 收口；2026-12-27 浏览器 e2e「面板即现即清」事故）
+        if (!ask) {
+            emit(sid, {
+                id: `complete-${Date.now()}`,
+                kind: 'complete',
+                actualSessionId: sid,
+                exitCode: failure ? 1 : 0,
+                success: !failure,
+                aborted,
+                timestamp: new Date().toISOString(),
+            });
+        }
 
         // 队列衔接（串行纪律）
         const next = run.queue.shift();
@@ -131,6 +138,14 @@ export function createRunManager({ chat, onFrame, onSessionState, historyLengthO
 
     return {
         state,
+
+        /** requestId → sessionId 反查（前端 permission-response 不带 sessionId） */
+        sessionOfRequest(requestId) {
+            for (const [sid, run] of runs) {
+                if (run.pendingPerm?.requestId === requestId) return sid;
+            }
+            return null;
+        },
         framesAfter(sid, lastSeq) {
             const run = runs.get(sid);
             if (!run) return [];

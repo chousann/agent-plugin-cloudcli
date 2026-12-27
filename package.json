@@ -6,7 +6,8 @@
   "description": "CloudCLI 完整复刻 web 前端插件（agent 系统外装包）——fork 前端（AGPL-3.0）+ 从零实现的 REST/WS 契约后端；聊天流复用 webhook 适配器",
   "scripts": {
     "build": "cd frontend && npm install && npm run build && rm -rf ../public && mkdir -p ../public && cp -r dist/* ../public/ && cp LICENSE NOTICE ../public/",
-    "test": "node --test index.test.js"
+    "test": "node --test index.test.js",
+    "test:e2e": "node --test e2e/*.test.mjs"
   },
   "dependencies": {
     "node-pty": "^1.1.0",
@@ -22,5 +23,8 @@
     "sessions.js",
     "public/",
     "README.md"
-  ]
+  ],
+  "devDependencies": {
+    "playwright": "^1.66.1"
+  }
 }

@@ -46,6 +46,7 @@ export function createMisc({ stateRoot, projectRoot, runManager, broadcast, io =
         void (async () => {
             const data = await schedStore.read({ messages: [] });
             let changed = false;
+            const touched = new Set();
             const now = Date.now();
             for (const msg of data.messages ?? []) {
                 if (msg.status !== 'pending') continue;
@@ -57,12 +58,15 @@ export function createMisc({ stateRoot, projectRoot, runManager, broadcast, io =
                         msg.status = 'failed';
                         msg.failureReason = 'dispatch failed';
                     }
+                    touched.add(msg.sessionId);
                     changed = true;
                 }
             }
             if (changed) {
                 await schedStore.write(data);
-                broadcast?.({ kind: 'scheduled_messages_changed', timestamp: new Date().toISOString() });
+                for (const sessionId of touched) {
+                    broadcast?.({ kind: 'scheduled_messages_changed', sessionId, timestamp: new Date().toISOString() });
+                }
             }
         })();
     }
@@ -137,7 +141,7 @@ export function createMisc({ stateRoot, projectRoot, runManager, broadcast, io =
             };
             data.messages.push(msg);
             await schedStore.write(data);
-            broadcast?.({ kind: 'scheduled_messages_changed', timestamp: new Date().toISOString() });
+            broadcast?.({ kind: 'scheduled_messages_changed', sessionId: msg.sessionId, timestamp: new Date().toISOString() });
             return ok(msg);
         }],
         ['DELETE', '/api/scheduled-messages/:id', async ({ params, ok, fail }) => {
@@ -146,6 +150,7 @@ export function createMisc({ stateRoot, projectRoot, runManager, broadcast, io =
             if (!msg) return fail(404, 'not found');
             msg.status = 'cancelled';
             await schedStore.write(data);
+            broadcast?.({ kind: 'scheduled_messages_changed', sessionId: msg.sessionId, timestamp: new Date().toISOString() });
             return ok({ cancelled: params.id });
         }],
 

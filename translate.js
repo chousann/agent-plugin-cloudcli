@@ -3,9 +3,10 @@
 //
 // 有状态翻译器（每 run 一个）：把 webhook 的分类帧流译为 CloudCLI 的扁平
 // kind 帧。映射表（与前端渲染对位）：
-//   reasoning{thinking}   → {kind:'thinking', id 固定, text 全量累积}
-//                           （同 id 全量重发 = 前端单行持续更新——
-//                            CloudCLI 的 thinking 语义即独立消息行）
+//   reasoning{thinking}   → 段内缓冲；段界（下一异种事件/flush）发一帧
+//                           {kind:'thinking', content=整段全文, id=…-think<n>}
+//                           （契约：每帧=一段完整推理、独占一行——前端无同 id
+//                            归并，累计重发会渲染成重复行，2026-12-27 e2e 实证）
 //   reasoning{tool_call}  → {kind:'tool_use', toolName, toolInput, toolId}
 //   reasoning{tool_result}→ {kind:'tool_result', toolId 配对, toolResult}
 //   final                 → 暂存；usage 到达（或 flush）后发
@@ -33,11 +34,31 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
     });
 
     let thinkingText = '';
-    let thinkingId = null;
+    let thinkingStart = null;   // 段首时刻——thinking 帧的时间戳锚点
+    let thinkSeq = 0;
     let toolSeq = 0;
     const openCalls = [];   // { name, toolId, matched }
     let pendingFinal = null;   // { content, model }
     let pendingUsage = null;
+
+    /** 段界：冲出缓冲中的 thinking 整段（空段不发）。
+     *  时间戳取段首而非冲出时刻：刷新后 computeMerged 按时间戳把历史行与
+     *  重放行插入排序（平局服务端行优先）——冲出时刻 ≥ 正文行时间会把
+     *  思考排到正文下方（2026-12-27「思考在正文下方」事故）。 */
+    function drainThinking() {
+        const text = thinkingText;
+        const startedAt = thinkingStart;
+        thinkingText = '';
+        thinkingStart = null;
+        if (!text.trim()) return [];
+        return [base({
+            id: `${sessionId}-${anchor}-think${thinkSeq++}`,
+            kind: 'thinking',
+            timestamp: startedAt ?? now(),
+            // content 承载（渲染端 normalizedToChatMessages 读 msg.content）
+            content: text,
+        })];
+    }
 
     function matchResult(toolName) {
         for (let i = openCalls.length - 1; i >= 0; i--) {
@@ -56,12 +77,10 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
             if (ev.type === 'reasoning') {
                 const e = ev.event;
                 if (e.kind === 'thinking') {
+                    // 段内缓冲——段界一次性发整段（见头部契约注）
                     thinkingText += e.content ?? '';
-                    thinkingId ??= randomUUID();
-                    // content/text 双承载：NormalizedMessage 惯例在 text，但
-                    // normalizedToChatMessages 的 thinking 分支读 msg.content?.trim()
-                    // ——缺 content 整行被静默丢弃（2026-12-26「思考内容没有渲染」）
-                    return [base({ id: thinkingId, kind: 'thinking', text: thinkingText, content: thinkingText })];
+                    thinkingStart ??= now();
+                    return [];
                 }
                 if (e.kind === 'tool_call') {
                     const toolId = `${sessionId}-${anchor}-t${toolSeq}`;
@@ -73,14 +92,14 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
                     const subagent = /^agent[_-]/.test(name)
                         ? { id: toolId, name: name.replace(/^agent[_-]/, ''), status: 'running' }
                         : undefined;
-                    return [base({ kind: 'tool_use', toolName: name, toolInput: e.toolArgs ?? {}, toolId, subagent })];
+                    return [...drainThinking(), base({ kind: 'tool_use', toolName: name, toolInput: e.toolArgs ?? {}, toolId, subagent })];
                 }
                 if (e.kind === 'tool_result') {
                     const toolId = matchResult(e.toolName) ?? `${sessionId}-${anchor}-t${toolSeq}-orphan`;
                     const content = stringifyResult(e.result);
                     // 顶层 content 必须在场——前端把 tool_result 消息本体作为
                     // toolResultSource 读 tr.content（无此字段 → undefined.trim 崩）
-                    return [base({
+                    return [...drainThinking(), base({
                         kind: 'tool_result',
                         toolId,
                         content,
@@ -92,21 +111,21 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
             }
             if (ev.type === 'final') {
                 pendingFinal = { content: ev.content ?? '', model: ev.model ?? null };
-                return [];
+                return drainThinking();
             }
             if (ev.type === 'usage') {
                 pendingUsage = ev.usage;
                 return [];
             }
             if (ev.type === 'error') {
-                return [base({ kind: 'error', error: ev.error?.message ?? 'unknown error' })];
+                return [...drainThinking(), base({ kind: 'error', error: ev.error?.message ?? 'unknown error', content: ev.error?.message ?? 'unknown error' })];
             }
             return [];   // delta/other：协议不产正文流，忽略
         },
 
         /** 流终结（[DONE]/网络结束/error 后）→ 冲出暂存的终态 text 帧 */
         flush() {
-            const out = [];
+            const out = drainThinking();
             if (pendingFinal) {
                 out.push(base({
                     id: `${sessionId}-${anchor}-final`,
