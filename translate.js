@@ -58,7 +58,10 @@ export function createTranslator({ sessionId, provider = 'myagent', anchor = 0 }
                 if (e.kind === 'thinking') {
                     thinkingText += e.content ?? '';
                     thinkingId ??= randomUUID();
-                    return [base({ id: thinkingId, kind: 'thinking', text: thinkingText })];
+                    // content/text 双承载：NormalizedMessage 惯例在 text，但
+                    // normalizedToChatMessages 的 thinking 分支读 msg.content?.trim()
+                    // ——缺 content 整行被静默丢弃（2026-12-26「思考内容没有渲染」）
+                    return [base({ id: thinkingId, kind: 'thinking', text: thinkingText, content: thinkingText })];
                 }
                 if (e.kind === 'tool_call') {
                     const toolId = `${sessionId}-${anchor}-t${toolSeq}`;
