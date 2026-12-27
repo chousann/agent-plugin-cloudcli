@@ -73,5 +73,8 @@ steer / side-question / fork / 消息编辑 / effort（能力矩阵关闭）；t
 ## 测试
 
 ```
-cd packages/agent-plugin-cloudcli && npm test
+cd packages/agent-plugin-cloudcli && npm test          # 单测 + ws/HTTP 契约 e2e（无需浏览器）
+cd packages/agent-plugin-cloudcli && npm run test:e2e  # Playwright 浏览器 e2e（真前端渲染回归）
 ```
+
+浏览器 e2e 需要 chromium：自动探测 `~/.cache/ms-playwright`（可用 `CLOUDCLI_E2E_CHROME` 指定路径），无则先 `npx playwright install chromium`。覆盖链路：注册 → 会话 → gated 流式回合（中途断言处理中指示器在场/思考整段渲染/工具卡）→ 终态 → 第二回合 → 刷新重放 → 种子 memory.json 投影。

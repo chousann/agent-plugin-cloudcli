@@ -199,6 +199,13 @@ test('projects + messages：裸数组快照；memory.json → NormalizedMessage 
                 msgs.data.messages.map((m) => [m.kind, m.role, m.content]),
                 [['text', 'user', '问'], ['text', 'assistant', '答']],
             );
+            // 尾锚分页：offset:0+limit:1 → 最新 1 条；offset:1 → 更早窗口
+            const tail = await (await fetch(base + '/api/providers/sessions/11111111-2222-3333-4444-555555555555/messages?limit=1', { headers: H })).json();
+            assert.deepEqual(tail.data.messages.map((m) => m.content), ['答'], '首页=最新尾部');
+            assert.equal(tail.data.hasMore, true, '还有更旧');
+            const older = await (await fetch(base + '/api/providers/sessions/11111111-2222-3333-4444-555555555555/messages?limit=1&offset=1', { headers: H })).json();
+            assert.deepEqual(older.data.messages.map((m) => m.content), ['问'], 'offset 从末尾数');
+            assert.equal(older.data.hasMore, false);
         } finally {
             await server.stop();
         }
@@ -264,24 +271,30 @@ const chunk = (delta, finish = null, model = 'm') => ({
     choices: [{ index: 0, delta, finish_reason: finish }],
 });
 
-test('translate：thinking 同 id 全量累积；tool_use/result 配对；final×usage 合并 flush', () => {
+test('translate：thinking 段内缓冲、段界整段一帧；tool_use/result 配对；final×usage 合并 flush', () => {
     const t = createTranslator({ sessionId: 's1' });
-    const a = t.translate({ type: 'reasoning', event: { kind: 'thinking', content: '先想' } });
-    const b = t.translate({ type: 'reasoning', event: { kind: 'thinking', content: '再想' } });
-    assert.equal(a[0].kind, 'thinking');
-    assert.equal(a[0].id, b[0].id, '同 id 更新单行');
-    assert.equal(a[0].text, '先想');
-    assert.equal(b[0].text, '先想再想', '全量累积');
-    assert.equal(b[0].content, '先想再想', 'content 双承载（渲染端读 content）');
+    // 段内：缓冲不发电磁（契约：每帧=一段完整推理独占一行，累计重发=重复行）
+    assert.deepEqual(t.translate({ type: 'reasoning', event: { kind: 'thinking', content: '先想' } }), [], '段内缓冲');
+    assert.deepEqual(t.translate({ type: 'reasoning', event: { kind: 'thinking', content: '再想' } }), [], '段内继续缓冲');
 
     const call = t.translate({ type: 'reasoning', event: { kind: 'tool_call', toolName: 'Shell', toolArgs: { cmd: 'ls' } } });
-    assert.equal(call[0].kind, 'tool_use');
-    assert.match(call[0].toolId, /^s1-0-t0$/, '回合锚定 toolId');
+    assert.equal(call.length, 2, 'thinking 段帧 + tool_use 帧随段界一次发出');
+    assert.equal(call[0].kind, 'thinking');
+    assert.equal(call[0].content, '先想再想', '整段全文（渲染端读 content）');
+    assert.match(call[0].id, /^s1-0-think0$/, '段 id 回合锚定');
+    assert.equal(call[1].kind, 'tool_use');
+    assert.match(call[1].toolId, /^s1-0-t0$/, '回合锚定 toolId');
 
     const res = t.translate({ type: 'reasoning', event: { kind: 'tool_result', toolName: 'Shell', result: 'ok' } });
-    assert.equal(res[0].toolId, call[0].toolId, '按名配对');
+    assert.equal(res[0].toolId, call[1].toolId, '按名配对');
 
-    assert.deepEqual(t.translate({ type: 'final', content: '答案', model: 'glm' }), [], 'final 先暂存');
+    // final 前的尾段随 final 事件冲出；final 本体仍暂存
+    const tail = t.translate({ type: 'reasoning', event: { kind: 'thinking', content: '收尾' } });
+    assert.deepEqual(tail, [], '尾段缓冲');
+    const drained = t.translate({ type: 'final', content: '答案', model: 'glm' });
+    assert.equal(drained.length, 1);
+    assert.equal(drained[0].kind, 'thinking');
+    assert.equal(drained[0].content, '收尾', '尾段在 final 事件冲出');
     assert.deepEqual(t.translate({ type: 'usage', usage: { total_tokens: 42 } }), [], 'usage 先暂存');
     const fin = t.flush();
     assert.equal(fin.length, 1);
@@ -459,21 +472,22 @@ test('filetree：树/读/写/建/改名/删全回路 + 沙箱越界拒绝 + 原�
             assert.ok(Array.isArray(srcDir.children));
 
             const read = await (await fetch(base + `/api/file-tree/projects/default/file?filePath=${encodeURIComponent('src/a.js')}`, { headers: H })).json();
-            assert.equal(read.data.content, 'console.log(1)');
+            assert.equal(read.content, 'console.log(1)');
+            assert.equal(read.success, undefined, 'GET /file 裸载荷（readApiJson 不剥信封）');
 
             const save = await fetch(base + '/api/file-tree/projects/default/file', { method: 'PUT', headers: H, body: JSON.stringify({ filePath: 'src/a.js', content: 'console.log(2)' }) });
             assert.equal(save.status, 200);
             const read2 = await (await fetch(base + `/api/file-tree/projects/default/file?filePath=${encodeURIComponent('src/a.js')}`, { headers: H })).json();
-            assert.equal(read2.data.content, 'console.log(2)');
+            assert.equal(read2.content, 'console.log(2)');
 
             await fetch(base + '/api/file-tree/projects/default/files/create', { method: 'POST', headers: H, body: JSON.stringify({ path: 'docs', type: 'directory', name: 'new' }) });
             await fetch(base + '/api/file-tree/projects/default/files/create', { method: 'POST', headers: H, body: JSON.stringify({ path: 'docs/new', type: 'file', name: 'c.txt' }) });
             const created = await (await fetch(base + `/api/file-tree/projects/default/file?filePath=${encodeURIComponent('docs/new/c.txt')}`, { headers: H })).json();
-            assert.equal(created.data.content, '');
+            assert.equal(created.content, '');
 
             await fetch(base + '/api/file-tree/projects/default/files/rename', { method: 'PUT', headers: H, body: JSON.stringify({ oldPath: 'docs/new/c.txt', newName: 'd.txt' }) });
             const renamed = await (await fetch(base + `/api/file-tree/projects/default/file?filePath=${encodeURIComponent('docs/new/d.txt')}`, { headers: H })).json();
-            assert.equal(renamed.data.filePath, 'docs/new/d.txt');
+            assert.equal(renamed.filePath, 'docs/new/d.txt');
 
             const blob = await fetch(base + `/api/file-tree/projects/default/files/content?path=${encodeURIComponent('img.png')}`, { headers: H });
             assert.equal(blob.status, 200);
@@ -533,9 +547,9 @@ test('git：init → status/untracked → stage → commit → branches/commits/
             assert.deepEqual(br.branches.sort(), ['dev', 'main']);
 
             const commits = await (await fetch(base + '/api/git/commits', { headers: H })).json();
-            assert.equal(commits.length, 1);
-            assert.equal(commits[0].message, 'init: a');
-            assert.equal(commits[0].author, 't');
+            assert.equal(commits.commits.length, 1, '{ commits } 对象（前端读 data.commits）');
+            assert.equal(commits.commits[0].message, 'init: a');
+            assert.equal(commits.commits[0].author, 't');
 
             const rem = await (await fetch(base + '/api/git/remote-status', { headers: H })).json();
             assert.equal(rem.hasRemote, false);
@@ -689,7 +703,7 @@ test('user：preferences 合并补丁 + drafts 读写清', async () => {
     }
 });
 
-test('历史投影：中间轮→thinking、tool 行→工具对、末轮→正文、system 跳过', async () => {
+test('历史投影：中间轮跳过、tool 行→工具对、末轮→正文、system 跳过', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cc-hist-'));
     try {
         const sidDir = join(root, 'sessions', 'master', 'hist-test');

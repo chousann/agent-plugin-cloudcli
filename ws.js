@@ -86,10 +86,14 @@ export function createWsGateway({ verifyToken, runManager } = {}) {
                     return;
                 }
                 if (type === 'chat.permission-response') {
-                    const ok = runManager.respond(frame.sessionId, frame.requestId, {
+                    // 前端 response 帧不带 sessionId——按 requestId 反查所属会话
+                    const sid = typeof frame.sessionId === 'string' && frame.sessionId
+                        ? frame.sessionId
+                        : runManager.sessionOfRequest?.(frame.requestId);
+                    const ok = runManager.respond(sid, frame.requestId, {
                         allow: frame.allow, updatedInput: frame.updatedInput,
                     });
-                    if (!ok) send(ws, { kind: 'protocol_error', code: 'PERMISSION_NOT_FOUND', error: '无待答提问', sessionId: frame.sessionId });
+                    if (!ok) send(ws, { kind: 'protocol_error', code: 'PERMISSION_NOT_FOUND', error: '无待答提问', sessionId: sid });
                     return;
                 }
                 send(ws, { kind: 'protocol_error', code: 'UNKNOWN_TYPE', error: `${type ?? 'unknown'} 未实现` });

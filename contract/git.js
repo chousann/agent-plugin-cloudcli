@@ -89,12 +89,16 @@ export function createGit({ rootDir, chatRaw } = {}) {
         ['GET', '/api/git/commits', async ({ query, jsonRaw }) => {
             const limit = Math.min(Number(query.get('limit')) || 50, 500);
             const r = await runGit(root, ['log', `-n`, String(limit), '--pretty=format:%H␟%an␟%ae␟%aI␟%s␟%D␟%P']);
-            if (!r.ok) return jsonRaw([]);
+            // { commits } 对象（useGitPanelController 读 data.commits）——裸数组
+            // 会被当空历史（2026-12-27 浏览器 e2e「未找到提交」事故）
+            if (!r.ok) return jsonRaw({ commits: [], error: 'git log failed' });
             const commits = r.stdout.split('\n').filter(Boolean).map((line) => {
                 const [hash, author, email, date, message, refs, parents] = line.split('␟');
-                return { hash, author, email, date, message, refs: refs || '', parents: (parents || '').split(' ').filter(Boolean) };
+                // refs 必须 string[]（%D 逗号分隔）——前端 commit.refs.map，
+                // 字符串无 .map → 历史视图白屏（2026-12-27 浏览器 e2e 事故）
+                return { hash, author, email, date, message, refs: (refs || '').split(', ').map((s) => s.trim()).filter(Boolean), parents: (parents || '').split(' ').filter(Boolean) };
             });
-            return jsonRaw(commits);
+            return jsonRaw({ commits });
         }],
         ['GET', '/api/git/remote-status', async ({ jsonRaw }) => {
             const remotes = await runGit(root, ['remote']);

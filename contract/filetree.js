@@ -87,13 +87,16 @@ export function createFileTree({ rootDir, io = { readdir, readFile, writeFile, s
             const tree = await buildTree(root, root, ignore, 0, { n: 0 });
             return jsonRaw(tree);
         }],
-        ['GET', '/api/file-tree/projects/:projectId/file', async ({ query, ok, fail }) => {
+        ['GET', '/api/file-tree/projects/:projectId/file', async ({ query, jsonRaw, fail }) => {
             const abs = safeJoin(root, query.get('filePath') ?? '');
             if (!abs) return fail(400, 'path escapes project root');
             try {
                 const content = await io.readFile(abs, 'utf8');
                 const st = await io.stat(abs);
-                return ok({ filePath: query.get('filePath'), content, lastModified: st.mtime.toISOString() });
+                // 裸载荷：前端 readApiJson 不剥信封，编辑器直读 body.content
+                // （套信封 → content undefined → normalizeLineEndings 白屏，
+                //  2026-12-27 浏览器 e2e「文件面板打开即崩」事故）
+                return jsonRaw({ filePath: query.get('filePath'), content, lastModified: st.mtime.toISOString() });
             } catch {
                 return fail(404, 'file not found');
             }
