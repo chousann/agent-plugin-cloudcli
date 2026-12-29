@@ -6,7 +6,7 @@
 //   · public/        CloudCLI 前端 fork 的构建产物（AGPL-3.0；frontend/ 为源码）
 //   · server.js      同源宿主 + /api 契约路由骨架
 //   · contract/      auth（单用户注册流）/ providers（capabilities + 会话全家桶）/
-//                    projects（单默认项目快照）
+//                    projects（单默认项目快照）/ commands（斜杠命令面板 + 内建命令执行）
 //   · ws.js          /ws 网关（chat.subscribe / 广播面；Phase 2 长聊天流）
 //   · 聊天流         复用 webhook /v1/chat/completions（gateway.platforms 须含
 //                    'webhook'；gateway.cloudcli.{apiBase,token} 可覆写）
@@ -22,6 +22,7 @@ import { createProviders, PROVIDER } from './contract/providers.js';
 import { createProjects } from './contract/projects.js';
 import { createFileTree } from './contract/filetree.js';
 import { createGit } from './contract/git.js';
+import { createCommands } from './contract/commands.js';
 import { attachShell } from './shell.js';
 import { createMisc } from './contract/misc.js';
 import { createWsGateway } from './ws.js';
@@ -88,7 +89,9 @@ export async function assemble({ config = {}, agent = 'master', sessionStore, ws
         pluginManager: pluginManager ?? null,
     });
 
-    const routes = [...auth.routes, ...providers.routes, ...projects.routes, ...filetree.routes, ...git.routes, ...misc.routes];
+    const commands = createCommands({ store, config });
+
+    const routes = [...auth.routes, ...providers.routes, ...projects.routes, ...filetree.routes, ...git.routes, ...commands.routes, ...misc.routes];
 
     /** /api/* 分发：鉴权门 → 路由匹配 → handler（helpers 直写应答） */
     const api = async (req, res, helpers) => {

@@ -55,7 +55,7 @@ import { createSessionStore } from './sessions.js';
 import { assemble } from './index.js';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 
 test('auth：status → needsSetup；register → token；此后非 auth 路由须持 token', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cc-auth-'));
@@ -750,4 +750,84 @@ test('子代理容器：agent_* 工具行挂 subagent 元数据（头像独立�
     assert.equal(call[0].subagent?.status, 'running');
     const plain = t.translate({ type: 'reasoning', event: { kind: 'tool_call', toolName: 'Shell', toolArgs: {} } });
     assert.equal(plain[0].subagent, undefined, '普通工具不挂');
+});
+
+// ---- commands：斜杠命令契约（面板清单 + 内建命令执行） ----
+
+test('commands：list 裸载荷（7 内建 + custom 空）+ execute 七动作分发 + 未知命令可读 404', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'cc-cmd-'));
+    try {
+        // /memory 在场断言用：在注入根的姊妹 config 目录放 AGENT.md（configPath 的推导约定）
+        await mkdir(join(dirname(root), 'config'), { recursive: true });
+        await writeFile(join(dirname(root), 'config', 'AGENT.md'), '# AGENT\n');
+        const store = createSessionStore({ root, agent: 'master' });
+        const { api } = await assemble({ config: { model: 'glm-test' }, sessionStore: store, metaRoot: root + '/cloudcli' });
+        const server = createCloudCliServer({ api });
+        const addr = await server.start(0);
+        const base = `http://127.0.0.1:${addr.port}`;
+        try {
+            const reg = await fetch(base + '/api/auth/register', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ username: 'owner', password: 'pw' }),
+            });
+            const { token } = await reg.json();
+            const H = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
+
+            // list：裸载荷（useProjectSlashCommands 直读 builtIn/custom 键）
+            const list = await fetch(base + '/api/commands/list', { method: 'POST', headers: H, body: '{}' });
+            assert.equal(list.status, 200);
+            const listed = await list.json();
+            assert.ok(!('success' in listed), '裸载荷无信封');
+            assert.deepEqual(listed.builtIn.map((c) => c.name), ['/help', '/models', '/clear', '/cost', '/memory', '/config', '/status'], '七内建（菜单展示序）');
+            assert.ok(listed.builtIn.every((c) => c.namespace === 'builtin' && c.metadata?.type === 'builtin'));
+            assert.deepEqual(listed.custom, []);
+
+            // execute：裸载荷 CommandExecutionResult
+            const run = async (commandName) => {
+                const r = await fetch(base + '/api/commands/execute', {
+                    method: 'POST', headers: H,
+                    body: JSON.stringify({ commandName, commandPath: null, args: [], rawArgs: '', context: {} }),
+                });
+                return { status: r.status, body: await r.json() };
+            };
+            const help = await run('/help');
+            assert.deepEqual(help.body, { type: 'builtin', action: 'help', data: {} }, 'help 无 commands → 弹窗回落 FALLBACK_COMMANDS');
+            const models = await run('/models');
+            assert.equal(models.body.action, 'models');
+            assert.equal(models.body.data.current.model, 'glm-test', '当前模型 = config.model');
+            const clear = await run('/clear');
+            assert.deepEqual(clear.body, { type: 'builtin', action: 'clear' }, 'clear 仅动作（前端本地降级）');
+            const cost = await run('/cost');
+            assert.equal(cost.body.action, 'cost');
+            assert.equal(cost.body.data.provider, 'myagent');
+            const memory = await run('/memory');
+            assert.equal(memory.body.action, 'memory');
+            assert.ok(memory.body.data.path.endsWith(join('config', 'AGENT.md')), 'AGENT.md 正典位');
+            assert.equal(memory.body.data.exists, true, '在场（测试已放置）');
+            const config = await run('/config');
+            assert.deepEqual(config.body, { type: 'builtin', action: 'config' });
+            const status = await run('/status');
+            const sd = status.body.data;
+            assert.equal(sd.provider, 'myagent');
+            assert.equal(sd.nodeVersion, process.version);
+            assert.equal(sd.pid, process.pid);
+            assert.ok(/^\d+h \d+m \d+s$/.test(sd.uptime), 'uptime 形状');
+            assert.ok(sd.memoryUsage.rssMb >= 0);
+
+            // 未知/畸形命令：可读消息（信封 error.message 字符串——前端 readApiErrorMessage 消费）
+            const unknown = await run('/nope');
+            assert.equal(unknown.status, 404);
+            assert.equal(unknown.body.error.message, 'unknown command: /nope', '错误消息为字符串而非对象');
+            const bad = await fetch(base + '/api/commands/execute', {
+                method: 'POST', headers: H, body: JSON.stringify({ commandName: 'help' }),
+            });
+            assert.equal(bad.status, 400);
+            assert.equal((await bad.json()).error.message, 'commandName must name a slash command');
+        } finally {
+            await server.stop();
+        }
+    } finally {
+        await rm(root, { recursive: true, force: true });
+        await rm(join(dirname(root), 'config'), { recursive: true, force: true });
+    }
 });
