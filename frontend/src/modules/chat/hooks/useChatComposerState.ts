@@ -12,7 +12,7 @@ import type {
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
 
-import { api, ApiRequestError } from '@/shared/api';
+import { api, ApiRequestError, readApiErrorMessage } from '@/shared/api';
 import {
   MAX_CHAT_ATTACHMENT_COUNT,
   MAX_CHAT_ATTACHMENT_SIZE_BYTES,
@@ -617,7 +617,11 @@ export function useChatComposerState({
           let errorMessage = `Failed to execute command (${response.status})`;
           try {
             const errorData = await response.json();
-            errorMessage = errorData?.message || errorData?.error || errorMessage;
+            // The server answers with the structured envelope (`error: { code,
+            // message, details }`) — readApiErrorMessage picks its nested
+            // message string out; taking `errorData.error` directly would put
+            // the whole object into the Error and render as [object Object].
+            errorMessage = readApiErrorMessage(errorData) ?? errorMessage;
           } catch {
             // Ignore JSON parse failures and use fallback message.
           }

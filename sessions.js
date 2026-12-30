@@ -162,6 +162,12 @@ export function createSessionStore({ root = null, agent = 'master', io = { readd
             await this.remove(sid);
         },
 
+        /** AGENT.md 配置路径（.myagent/config——.memory 的姊妹目录）；根不可达 → null */
+        async configPath() {
+            const r = await memRoot();
+            return r ? join(dirname(r), 'config', 'AGENT.md') : null;
+        },
+
         /** memory.json 原始投影（role/content/time 数组）；不存在 → null */
         async readMemory(sid) {
             if (!validSid(sid)) return null;
